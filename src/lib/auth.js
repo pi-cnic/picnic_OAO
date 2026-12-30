@@ -50,7 +50,8 @@
     loginWithEmail: function (email) {
       var c = window.SupabaseClient && window.SupabaseClient.client;
       if (!c) return Promise.reject(new Error('Supabase 未接入'));
-      return c.auth.signInWithOtp({ email: email });
+      var redirect = location.origin + location.pathname;
+      return c.auth.signInWithOtp({ email: email, options: { emailRedirectTo: redirect } });
     },
 
     // 初始化：恢复 Supabase 会话并监听登录/登出变化。
