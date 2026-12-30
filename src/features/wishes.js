@@ -34,7 +34,7 @@
     function add() {
       var content = input.value.trim();
       if (!content) return;
-      var author = (Auth.current() && Auth.current().nickname) || '';
+      var author = (Auth.current() && Auth.current().nickname) || '我们';
       Store.wishes.add({ content: content, author_nickname: author }).then(function () {
         input.value = '';
         refresh();
