@@ -95,23 +95,47 @@
       if (!ctx) return;
       if (!strokes.length) { alert('先画点什么再保存'); return; }
       var title = titleEl.value.trim() || ('手绘 ' + new Date().toISOString().slice(0, 10));
-      var record = { title: title, png_path: canvas.toDataURL('image/png'), stroke_json: JSON.stringify(strokes) };
-      var op = editingId ? Store.drawings.update(editingId, record) : Store.drawings.add(record);
-      op.then(function () {
-        editingId = null; titleEl.value = ''; strokes = []; redraw(); refresh();
-      }).catch(function (err) { alert('保存失败：' + err.message); });
+      var record = { title: title, stroke_json: JSON.stringify(strokes) };
+
+      function persist(pngPath) {
+        record.png_path = pngPath;
+        var op = editingId ? Store.drawings.update(editingId, record) : Store.drawings.add(record);
+        op.then(function () {
+          editingId = null; titleEl.value = ''; strokes = []; redraw(); refresh();
+        }).catch(function (err) { alert('保存失败：' + err.message); });
+      }
+
+      if (LoveStorage.useSupabase()) {
+        canvas.toBlob(function (blob) {
+          var path = 'drawings/' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.png';
+          LoveStorage.upload('drawings', path, blob).then(persist, function (e) { alert('上传失败：' + e.message); });
+        }, 'image/png');
+      } else {
+        persist(canvas.toDataURL('image/png'));
+      }
+    }
+
+    function drawingUrl(d) {
+      if (LoveStorage.useSupabase() && d.png_path && d.png_path.indexOf('data:') !== 0) {
+        return LoveStorage.getUrl('drawings', d.png_path);
+      }
+      return Promise.resolve(d.png_path || '');
     }
 
     function refresh() {
       Store.drawings.list().then(function (all) {
-        listEl.innerHTML = all.map(function (d) {
-          return '<li class="drawing-item" data-id="' + d.id + '">'
-            + '<img class="drawing-thumb" src="' + d.png_path + '" alt="">'
-            + '<span class="drawing-title">' + LoveUI.esc(d.title) + '</span>'
-            + '<button data-act="edit" type="button">编辑</button>'
-            + '<button data-act="del" type="button">删除</button>'
-            + '</li>';
-        }).join('');
+        Promise.all(all.map(function (d) {
+          return drawingUrl(d).then(function (u) { return { d: d, u: u }; });
+        })).then(function (rows) {
+          listEl.innerHTML = rows.map(function (r) {
+            return '<li class="drawing-item" data-id="' + r.d.id + '">'
+              + '<img class="drawing-thumb" src="' + r.u + '" alt="">'
+              + '<span class="drawing-title">' + LoveUI.esc(r.d.title) + '</span>'
+              + '<button data-act="edit" type="button">编辑</button>'
+              + '<button data-act="del" type="button">删除</button>'
+              + '</li>';
+          }).join('');
+        });
       });
     }
 
