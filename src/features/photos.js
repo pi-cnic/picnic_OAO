@@ -1,6 +1,15 @@
 (function () {
   'use strict';
 
+  function dataUrlToBlob(dataUrl) {
+    var m = dataUrl.match(/^data:(.*?);base64,(.*)$/);
+    if (!m) return null;
+    var bytes = atob(m[2]);
+    var arr = new Uint8Array(bytes.length);
+    for (var i = 0; i < bytes.length; i++) arr[i] = bytes.charCodeAt(i);
+    return new Blob([arr], { type: m[1] });
+  }
+
   function compressImage(file) {
     return new Promise(function (resolve, reject) {
       var img = new Image();
@@ -14,9 +23,20 @@
         canvas.width = w; canvas.height = h;
         canvas.getContext('2d').drawImage(img, 0, 0, w, h);
         URL.revokeObjectURL(url);
-        var data = canvas.toDataURL('image/webp', 0.82);
-        if (data.indexOf('data:image/webp') !== 0) data = canvas.toDataURL('image/jpeg', 0.85);
-        resolve(data);
+
+        var dataUrl = canvas.toDataURL('image/webp', 0.82);
+        var mime = dataUrl.indexOf('data:image/webp') === 0 ? 'image/webp' : 'image/jpeg';
+        if (mime === 'image/jpeg') dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+
+        function done(blob) {
+          if (!blob) { reject(new Error('图片压缩失败')); return; }
+          resolve({ dataUrl: dataUrl, blob: blob, mime: mime });
+        }
+        if (canvas.toBlob) {
+          canvas.toBlob(done, mime, 0.82);
+        } else {
+          done(dataUrlToBlob(dataUrl));
+        }
       };
       img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('图片读取失败')); };
       img.src = url;
@@ -42,32 +62,55 @@
     fileInput.addEventListener('change', function () {
       var file = fileInput.files && fileInput.files[0];
       if (!file) return;
-      compressImage(file).then(function (dataUrl) {
-        return Store.photos.list().then(function (all) {
-          var mine = all.filter(function (p) { return p.trip_slug === slug; });
-          return Store.photos.add({ trip_slug: slug, url: dataUrl, caption: '', is_cover: mine.length === 0 });
-        });
+      compressImage(file).then(function (img) {
+        function addPhoto(extra) {
+          return Store.photos.list().then(function (all) {
+            var mine = all.filter(function (p) { return p.trip_slug === slug; });
+            return Store.photos.add(Object.assign({ trip_slug: slug, caption: '', is_cover: mine.length === 0 }, extra));
+          });
+        }
+        if (LoveStorage.useSupabase()) {
+          var ext = img.mime === 'image/webp' ? '.webp' : '.jpg';
+          var path = 'trip-' + slug + '/' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + ext;
+          return LoveStorage.upload('photos', path, img.blob).then(function () {
+            return addPhoto({ storage_path: path });
+          });
+        }
+        return addPhoto({ url: img.dataUrl });
       }).then(refresh).catch(function (e) { alert('添加失败：' + e.message); });
       fileInput.value = '';
     });
 
+    function photoUrl(p) {
+      if (LoveStorage.useSupabase() && p.storage_path) {
+        return LoveStorage.getUrl('photos', p.storage_path);
+      }
+      return Promise.resolve(p.url || p.storage_path || '');
+    }
+
+    function renderCard(p, url) {
+      return '<figure class="photo-card" data-id="' + p.id + '">'
+        + '<img class="photo-img" src="' + url + '" alt="' + LoveUI.esc(p.caption || '') + '">'
+        + (p.is_cover ? '<span class="photo-cover">封面</span>' : '')
+        + '<figcaption class="photo-cap" data-cap>' + LoveUI.esc(p.caption || '无说明') + '</figcaption>'
+        + '<div class="photo-actions">'
+        + '<button data-act="cover" type="button">' + (p.is_cover ? '已设封面' : '设为封面') + '</button>'
+        + '<button data-act="caption" type="button">改说明</button>'
+        + '<button data-act="up" type="button">↑</button>'
+        + '<button data-act="down" type="button">↓</button>'
+        + '<button data-act="del" type="button">删除</button>'
+        + '</div></figure>';
+    }
+
     function refresh() {
       Store.photos.list().then(function (all) {
         var mine = all.filter(function (p) { return p.trip_slug === slug; });
-        grid.innerHTML = mine.map(function (p) {
-          return '<figure class="photo-card" data-id="' + p.id + '">'
-            + '<img class="photo-img" src="' + p.url + '" alt="' + LoveUI.esc(p.caption || '') + '">'
-            + (p.is_cover ? '<span class="photo-cover">封面</span>' : '')
-            + '<figcaption class="photo-cap" data-cap>' + LoveUI.esc(p.caption || '无说明') + '</figcaption>'
-            + '<div class="photo-actions">'
-            + '<button data-act="cover" type="button">' + (p.is_cover ? '已设封面' : '设为封面') + '</button>'
-            + '<button data-act="caption" type="button">改说明</button>'
-            + '<button data-act="up" type="button">↑</button>'
-            + '<button data-act="down" type="button">↓</button>'
-            + '<button data-act="del" type="button">删除</button>'
-            + '</div></figure>';
-        }).join('');
-        empty.hidden = mine.length > 0;
+        Promise.all(mine.map(function (p) {
+          return photoUrl(p).then(function (u) { return { p: p, u: u }; });
+        })).then(function (rows) {
+          grid.innerHTML = rows.map(function (r) { return renderCard(r.p, r.u); }).join('');
+          empty.hidden = rows.length > 0;
+        });
       });
     }
 
@@ -81,9 +124,7 @@
       input.type = 'text'; input.value = cap ? cap.textContent : ''; input.className = 'photo-cap-input';
       if (input.value === '无说明') input.value = '';
       cap.replaceWith(input); input.focus();
-      function save() {
-        Store.photos.update(id, { caption: input.value.trim() }).then(refresh);
-      }
+      function save() { Store.photos.update(id, { caption: input.value.trim() }).then(refresh); }
       input.addEventListener('blur', save);
       input.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') input.blur();
@@ -109,9 +150,7 @@
         return;
       }
       if (act === 'cover') {
-        Promise.all(mine.map(function (p) {
-          return Store.photos.update(p.id, { is_cover: p.id === id });
-        })).then(refresh);
+        Promise.all(mine.map(function (p) { return Store.photos.update(p.id, { is_cover: p.id === id }); })).then(refresh);
         return;
       }
       if (act === 'up' || act === 'down') {
