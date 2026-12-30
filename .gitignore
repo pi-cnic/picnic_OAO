@@ -1,0 +1,13 @@
+# 密钥与本地配置（绝不提交）
+ops/deploy_key
+ops/deploy_key_public.txt
+brewpage.json
+public-url.txt
+new-publication.json
+.env
+.env.*
+
+# 本地临时产物
+.edge*
+*.log
+.DS_Store
